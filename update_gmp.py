@@ -1,13 +1,20 @@
 import os
 import re
 from datetime import datetime, timezone
+from urllib.parse import urlparse
 import requests
 from bs4 import BeautifulSoup
 from supabase import create_client, Client
+from supabase.client import ClientOptions
 
-SUPABASE_URL = os.environ["SUPABASE_URL"].strip()
+raw_url = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
+parsed_url = urlparse(raw_url)
+print(f"SUPABASE debug -> scheme={parsed_url.scheme} host={parsed_url.netloc} path={parsed_url.path}")
+
+SUPABASE_URL = raw_url
 SUPABASE_KEY = os.environ["SUPABASE_SERVICE_ROLE_KEY"].strip()
-supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
+options = ClientOptions(schema="public")
+supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY, options=options)
 
 HEADERS = {
     "User-Agent": (
@@ -107,8 +114,10 @@ def sync_to_supabase(records):
     if not records:
         print("No records to sync.")
         return
-    supabase.table("ipos").upsert(records, on_conflict="name").execute()
-    print(f"Synced {len(records)} IPO records successfully.")
+    unique_records = {r["name"]: r for r in records if r.get("name")}
+    payload = list(unique_records.values())
+    supabase.table("ipos").upsert(payload, on_conflict="name").execute()
+    print(f"Synced {len(payload)} IPO records successfully.")
 
 if __name__ == "__main__":
     data = fetch_ipo_gmp_data()
