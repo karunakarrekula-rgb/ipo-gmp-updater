@@ -5,8 +5,8 @@ import requests
 from bs4 import BeautifulSoup
 from supabase import create_client, Client
 
-SUPABASE_URL = os.environ["SUPABASE_URL"]
-SUPABASE_KEY = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
+SUPABASE_URL = os.environ["SUPABASE_URL"].strip()
+SUPABASE_KEY = os.environ["SUPABASE_SERVICE_ROLE_KEY"].strip()
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
 HEADERS = {
@@ -27,7 +27,6 @@ REGISTRAR_MAP = {
 }
 
 def clean_number(text: str) -> float:
-    """Extracts the first numeric value (supports negative numbers)."""
     if not text:
         return 0.0
     match = re.search(r"-?\d+(?:\.\d+)?", text.replace(",", ""))
@@ -41,10 +40,6 @@ def detect_registrar(text: str):
     return "BSE India", "https://www.bseindia.com/investors/appli_check.aspx"
 
 def fetch_ipo_gmp_data():
-    """
-    Fetches IPO GMP table from InvestorGain public GMP page.
-    Note: HTML table structures can change periodically; inspect and adjust selectors if needed.
-    """
     url = "https://www.investorgain.com/report/live-ipo-gmp/331/"
     resp = requests.get(url, headers=HEADERS, timeout=20)
     resp.raise_for_status()
@@ -56,7 +51,7 @@ def fetch_ipo_gmp_data():
         return []
 
     records = []
-    rows = table.find_all("tr")[1:]  # skip header
+    rows = table.find_all("tr")[1:]
 
     for row in rows:
         cols = [td.get_text(" ", strip=True) for td in row.find_all("td")]
@@ -65,7 +60,11 @@ def fetch_ipo_gmp_data():
 
         raw_name = cols[0]
         category = "SME" if "SME" in raw_name.upper() else "Mainboard"
-        clean_name = re.sub(r"\s*(BSE SME|NSE SME|SME|Mainboard|IPO)\s*", " ", raw_name, flags=re.I).strip()
+        clean_name = re.sub(
+            r"\s*(BSE SME|NSE SME|SME|Mainboard|IPO)\s*", " ", raw_name, flags=re.I
+        ).strip()
+        if not clean_name:
+            continue
 
         price_band = cols[1]
         issue_price = clean_number(price_band)
@@ -76,7 +75,41 @@ def fetch_ipo_gmp_data():
             round((gmp / issue_price) * 100, 2) if issue_price else 0
         )
 
-        # Basic status mapping from row text
         row_text = " ".join(cols).lower()
         if "listed" in row_text:
-            status = "Listed
+            status = "Listed"
+        elif "open" in row_text:
+            status = "Live"
+        elif "close" in row_text:
+            status = "Closed"
+        else:
+            status = "Upcoming"
+
+        registrar_name, allotment_url = detect_registrar(row_text)
+
+        records.append({
+            "name": clean_name,
+            "category": category,
+            "status": status,
+            "price_band": price_band,
+            "issue_price": issue_price,
+            "gmp": gmp,
+            "est_listing_price": est_listing_price,
+            "est_listing_gain_pct": est_listing_gain_pct,
+            "registrar_name": registrar_name,
+            "allotment_url": allotment_url,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        })
+
+    return records
+
+def sync_to_supabase(records):
+    if not records:
+        print("No records to sync.")
+        return
+    supabase.table("ipos").upsert(records, on_conflict="name").execute()
+    print(f"Synced {len(records)} IPO records successfully.")
+
+if __name__ == "__main__":
+    data = fetch_ipo_gmp_data()
+    sync_to_supabase(data)
